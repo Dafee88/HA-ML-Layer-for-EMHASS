@@ -71,7 +71,9 @@ through unchanged.
   (same for raw Solcast), mean absolute errors in kWh, `bias_ml_kwh` /
   `bias_solcast_kwh` (mean signed error, positive = forecast too high), the
   values of the last scored day (`yesterday_*`) and the daily `history`.
-  Days with less than 90 % readings are not scored.
+  Days with less than 90 % readings are not scored, nor are days with at least
+  1 h of low output (snow on the panels, faults; listed in
+  `excluded_low_output_days`).
 
 - `sensor.pv_local_forecast_curve` ("PV Forecast Curve (local station)", needs
   `pv_irradiance`) – the same 48 × 30 min curve from your weather station
@@ -80,7 +82,7 @@ through unchanged.
   Its evening forecast for tomorrow is scored like ML and Solcast
   (`error_local_pct`, `bias_local_kwh` on `sensor.pv_ml_forecast_accuracy`).
   The ratio actual / raw forecast of the last 14 scored days (from 5 days,
-  limited to 0.5-1.5) calibrates it (`local_calibration`). The calibrated
+  limited to 0.5-1.5, low-output days excluded) calibrates it (`local_calibration`). The calibrated
   station forecast is also what fills every slot without Solcast data in the
   ML curve - the fallback EMHASS gets without internet.
 - `sensor.pv_ml_local_weather` ("Local Weather Outlook (station)", needs

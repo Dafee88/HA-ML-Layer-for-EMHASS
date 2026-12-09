@@ -43,7 +43,8 @@ RATIO_ALPHA = 0.02             # EMA weight for the W per W/m2 factor
 RATIO_MIN_SAMPLES = 30         # factor usable after ~2-3 h of good sun
 RATIO_MIN_ELEVATION = 15.0
 RATIO_MIN_IRRADIANCE = 100.0
-CSI_ALPHA = 0.05               # EMA weight per hour-of-day bucket
+CSI_DAY_ALPHA = 0.1            # weight of one day in the typical cloudiness per hour (~10 days memory),
+                               # independent of the poll interval (until 0.10.0: 0.05 per poll = ~1.7 days)
 CSI_MIN_SAMPLES = 5
 CSI_MAX = 1.5
 FALLBACK_TAU_H = 2.0           # current cloudiness fades towards the typical value
@@ -67,8 +68,10 @@ def plant_features(irradiance, clear_sky_ghi, elevation, azimuth, ts):
 
 
 class StationModel:
-    def __init__(self, plant_path=PLANT_MODEL_PATH, state_path=STATE_PATH):
+    def __init__(self, plant_path=PLANT_MODEL_PATH, state_path=STATE_PATH, poll_s=300):
         self.state_path = state_path
+        # per-poll weight so that one day of polls in an hour adds up to CSI_DAY_ALPHA
+        self.csi_alpha = 1.0 - (1.0 - CSI_DAY_ALPHA) ** (max(poll_s, 1) / 3600.0)
         self.plant = _ResidualRegressor(plant_path, n_models=5, min_samples=PLANT_MIN_SAMPLES,
                                         window=PLANT_WINDOW)
         self.ratio = None          # W per W/m2
@@ -127,7 +130,7 @@ class StationModel:
     def update_csi(self, local_hour, value):
         key = str(local_hour)
         mean, n = self.csi_clim.get(key, [None, 0])
-        mean = value if mean is None else (1 - CSI_ALPHA) * mean + CSI_ALPHA * value
+        mean = value if mean is None else (1 - self.csi_alpha) * mean + self.csi_alpha * value
         self.csi_clim[key] = [mean, n + 1]
 
     def typical_csi(self, local_hour):

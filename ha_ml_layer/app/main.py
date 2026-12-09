@@ -39,6 +39,9 @@ ENTITY_TODAY_REMAINING_KWH = "sensor.pv_ml_forecast_today_remaining_kwh"
 ENTITY_LOCAL_CURVE = "sensor.pv_local_forecast_curve"      # station-only curve, runs in parallel
 ENTITY_IRRADIANCE_CORRECTED = "sensor.pv_ml_irradiance_corrected"
 WATCH_INTERVAL_S = 60
+NOW_LOG_INTERVAL_S = 600       # the per-cycle "now:" line at INFO at most every 10 min (else DEBUG) ...
+NOW_LOG_FACTOR_STEP = 0.1      # ... unless the forecast source changes or the nowcast factor moves this much
+_now_log = {}
 # PV far below the station's potential although not curtailed: snow on the
 # panels, shading, a fault. Such readings are not learned (they would teach
 # "Solcast is too high" or a too low W per W/m2 factor).
@@ -422,7 +425,14 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
                       "typical cloudiness, local weather outlook) - works without internet",
         })
 
-    log.info(
+    last = _now_log.get("t")
+    changed = (last is None or (now - last).total_seconds() >= NOW_LOG_INTERVAL_S
+               or _now_log.get("source") != forecast_source
+               or abs(_now_log.get("factor", factor) - factor) >= NOW_LOG_FACTOR_STEP)
+    if changed:
+        _now_log.update(t=now, source=forecast_source, factor=factor)
+    log.log(
+        logging.INFO if changed else logging.DEBUG,
         "now: source=%s solcast=%s dayahead=%s nowcast=%s factor=%.2f actual=%s station=%s%s | "
         "MAE dayahead=%.1fW vs solcast=%.1fW (n=%d, active=%s) nowcast=%.1fW vs %.1fW (n=%d, active=%s) "
         "station n=%d ready=%s",
@@ -561,7 +571,8 @@ def log_influx_inventory(influx, cfg, log):
 
 def run():
     cfg = Config()
-    logging.basicConfig(level=cfg.log_level.upper())
+    logging.basicConfig(level=cfg.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S")
     log = logging.getLogger("main")
     for problem in cfg.problems:
         log.error("Configuration: %s", problem)
@@ -585,7 +596,7 @@ def run():
     nowcast = NowcastModel() if cfg.pv_enabled else None
     slot_acc = SlotAccumulator(
         max(1, round(MIN_SLOT_COVERAGE * SLOT.total_seconds() / cfg.poll_interval)))
-    station = StationModel() if cfg.pv_enabled and cfg.pv_irradiance else None
+    station = StationModel(poll_s=cfg.poll_interval) if cfg.pv_enabled and cfg.pv_irradiance else None
     thermal = BuildingThermalModel(cfg, max_gap_s=2 * cfg.poll_interval + 60) if cfg.thermal_enabled else None
     prior = None
     if station is not None and cfg.weather_reference_history:

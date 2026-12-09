@@ -22,6 +22,7 @@ MIN_COVERAGE = 0.9        # share of the day that must be covered by readings
 CALIB_DAYS = 14           # scored days used for the local model's calibration
 CALIB_MIN_DAYS = 5
 CALIB_CLIP = (0.5, 1.5)
+LOW_OUTPUT_MAX_H = 1.0    # days with more low output (snow on the panels, fault) are kept but not scored
 
 
 class DailyAccuracy:
@@ -73,11 +74,17 @@ class DailyAccuracy:
             self.forecasts.setdefault(key, {}).update({
                 "local_kwh": round(local_kwh, 3), "local_raw_kwh": round(local_raw_kwh, 3)})
 
+    def scored(self):
+        """Days that count for errors and calibration: low output (snow, fault) excluded -
+        the measured energy then says nothing about the forecast (seen 26.11.-7.12.2026:
+        error 500-1200 %, calibration pushed to its lower limit)."""
+        return [r for r in self.history if (r.get("low_output_h") or 0.0) < LOW_OUTPUT_MAX_H]
+
     def local_calibration(self):
         """Energy ratio actual / raw local forecast over the last scored days
         (1.0 until CALIB_MIN_DAYS days are scored). Learned from the raw forecast,
         so applying it does not feed back into itself."""
-        rows = [r for r in self.history[-CALIB_DAYS:] if r.get("local_raw_kwh")]
+        rows = [r for r in self.scored()[-CALIB_DAYS:] if r.get("local_raw_kwh")]
         if len(rows) < CALIB_MIN_DAYS:
             return 1.0
         raw = sum(r["local_raw_kwh"] for r in rows)
@@ -134,7 +141,7 @@ class DailyAccuracy:
 
     def publish_value(self, error_key):
         """Energy-weighted error in % of one forecast over the last WINDOW_DAYS scored days."""
-        p = [(r[error_key], r["actual_kwh"]) for r in self.history[-WINDOW_DAYS:] if r.get(error_key) is not None]
+        p = [(r[error_key], r["actual_kwh"]) for r in self.scored()[-WINDOW_DAYS:] if r.get(error_key) is not None]
         total = sum(a for _, a in p)
         return None if not p or total <= 0.5 else round(100.0 * sum(abs(e) for e, _ in p) / total, 1)
 
@@ -147,7 +154,9 @@ class DailyAccuracy:
         sum(|forecast - actual|) / sum(actual) in %. A single bad dull day does not
         dominate it (unlike a mean of daily percentages)."""
         last = self.history[-1] if self.history else None
-        win = self.history[-WINDOW_DAYS:]
+        win = self.scored()[-WINDOW_DAYS:]
+        excluded = [r["date"] for r in self.history[-KEEP_DAYS:]
+                    if (r.get("low_output_h") or 0.0) >= LOW_OUTPUT_MAX_H]
 
         def pairs(key):
             return [(r[key], r["actual_kwh"]) for r in win if r.get(key) is not None]
@@ -189,8 +198,10 @@ class DailyAccuracy:
             "yesterday_ml_error_pct": self._pct(last["ml_error_kwh"], last["actual_kwh"]) if last else None,
             "yesterday_solcast_error_pct": self._pct(last["solcast_error_kwh"], last["actual_kwh"]) if last else None,
             "yesterday_curtailed_h": last["curtailed_h"] if last else None,
-            "yesterday_low_output_h": last["low_output_h"] if last else None,
+            "yesterday_low_output_h": last.get("low_output_h") if last else None,
             "history": win,
+            "excluded_low_output_days": excluded[-WINDOW_DAYS:],
             "source": "ha-ml-layer / forecast noted at the snapshot hour vs measured PV energy, "
-                      "energy-weighted over the last %d scored days" % WINDOW_DAYS,
+                      "energy-weighted over the last %d scored days (days with >= %.0f h low output, e.g. snow "
+                      "on the panels, are not scored)" % (WINDOW_DAYS, LOW_OUTPUT_MAX_H),
         })

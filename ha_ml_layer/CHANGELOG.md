@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.10.1 — 2026-12-09
+
+### Fehlerwertung und lokale Kalibrierung ohne Schneetage
+- Tage mit mindestens 1 h Minderertrag (`low_output`, z. B. Schnee auf den
+  Modulen) werden weiter in `history` gespeichert, aber nicht mehr gewertet:
+  nicht im Zustand von `sensor.pv_ml_forecast_accuracy`, nicht in
+  `error_*_pct`, `mean_abs_error_*`, `bias_*` und nicht in der Kalibrierung des
+  lokalen Stationsmodells (`local_calibration`). Neues Attribut
+  `excluded_low_output_days`.
+- Grund: Schneephase 26.11.-7.12.2026 - gemessen ~0 kWh gegen eine normale
+  Prognose ergab 500-1200 % Fehler und drückte `local_calibration` auf die
+  Untergrenze 0,5; damit war die lokale Kurve (und jeder Stations-Slot der
+  ML-Kurve, also der Rückfall ohne Internet) halbiert.
+
+### Typische Bewölkung unabhängig vom Abfrageintervall
+- Die typische Bewölkung je Stunde (Stations-Rückfall) wurde pro Abfrage mit
+  0,05 nachgeführt, d. h. bei 300 s nach ~1,7 Tagen, bei 60 s nach ~20 Minuten
+  vergessen - eher "wie gestern" als typisch. Jetzt zählt jeder Tag mit 0,1
+  (~10 Tage Gedächtnis), egal wie oft abgefragt wird. Test: 20 Sonnentage +
+  1 Nebeltag -> 0,82 (vorher 0,53 bei 300 s, 0,14 bei 60 s).
+
+### Log
+- Jede Zeile mit Zeitstempel, Level und Modul.
+- Die "now:"-Zeile jedes Zyklus erscheint auf INFO höchstens alle 10 Minuten,
+  sofort bei Wechsel der Prognosequelle oder wenn sich der Nowcast-Faktor um
+  mindestens 0,1 ändert; sonst auf DEBUG.
+
 ## 0.10.0 — 2026-11-19
 
 ### Lokale Wetterprognose: Vortraining mit Referenzstation
