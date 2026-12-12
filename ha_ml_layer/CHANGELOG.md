@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.10.2 — 2026-12-12
+
+### Schnee nicht mehr lernen, Day-ahead-Modell einmal neu aufbauen
+- Minderertrag wird auch bei schwachem Licht erkannt (gemeinsame Regel
+  `is_low_output`): bisher nur ab 300 W Stationspotenzial (Ist < 50 %). Neu
+  zusätzlich: Potenzial 50-300 W und Ist < max(20 % Potenzial, 30 W), sowie
+  Station dunkel (< 50 W), Ist < 30 W, aber Solcast erwartet >= 150 W
+  (Schnee auf Modulen und Station). Solche Messwerte lernen Day-ahead- und
+  Nowcast-Modell nicht.
+- Grund: In der Schneephase 26.11.-7.12.2026 sah die Station meist nur
+  30-170 W; ~480 Zyklen mit ~0 W wurden als "Solcast ist zu hoch" gelernt.
+  Danach unterschätzte das Modell (8.-11.12. Ist 3,2/2,6/3,7/6,0 kWh,
+  Modell 1,4/1,5/2,6/3,1 kWh).
+- Einmaliger Neuaufbau aus InfluxDB (Marker `dayahead_history_v3.json`):
+  eigene Slots ohne Minderertrag, mit dem gespeicherten Stationspotenzial.
+- Replay mit den echten 717 Slots (20.10.-12.12., 5 Zufallsstartwerte,
+  prequential wie live): Woche nach dem Schnee (8.-12.12.) Slotfehler
+  57,0 -> 47,6 %, Tagesfehler 46,3 -> 29,2 % (Solcast 46,4 / 26,0 %);
+  Oktober/November unverändert (Slot 35,9 %, Tag 17,9 %; Solcast 48,2 /
+  32,7 %). Die Regel lässt 5 von 87 Schnee-Slots durch und lernt 18 von 630
+  normalen Slots (Dämmerung) zusätzlich nicht. Im Dezember liegt das Modell
+  damit wieder auf Solcast-Niveau, noch nicht darunter (Restfehler: im
+  November gelernte Solcast-Überschätzung).
+
+### Tageswertung und lokale Kalibrierung
+- Ein Tag wird nicht gewertet, wenn die gemessene Energie unter 30 % der
+  Potenzialenergie der Station liegt (neues Feld `potential_kwh`). Ältere
+  Tage ohne dieses Feld: unter 20 % der ML-Prognose oder >= 1 h Minderertrag
+  und unter 50 % der Prognose. Bisher entschied allein ">= 1 h Minderertrag":
+  26.11. (0 kWh) und 6.12. (0,09 kWh) wurden gewertet, 11.12. (ML-Fehler
+  3,8 %) nicht. Nachgerechnet: 7-Tage-Fehler 30,5 % -> 15,7 % (Solcast
+  58,9 % -> 37,0 %).
+- `local_calibration` = Median der Tagesverhältnisse Ist/Rohprognose statt
+  Energieverhältnis, Grenzen 0,5-2,0 (bisher 1,5). Ein Nebeltag (25.11.:
+  roh 14,3 vs Ist 2,0 kWh) bestimmte bisher zwei Wochen lang die Kalibrierung.
+
 ## 0.10.1 — 2026-12-09
 
 ### Fehlerwertung und lokale Kalibrierung ohne Schneetage

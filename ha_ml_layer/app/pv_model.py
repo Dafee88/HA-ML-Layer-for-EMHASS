@@ -185,6 +185,30 @@ def dayahead_features(ts, p50, p10, p90, clear_sky_ghi, elevation, day=None):
     return x
 
 
+# --- Low output (snow on the panels, fault) ----------------------------------
+LOW_OUTPUT_MIN_POTENTIAL_W = 300.0   # strong light: PV below half the station potential
+LOW_OUTPUT_RATIO = 0.5
+LOW_LIGHT_MIN_POTENTIAL_W = 50.0     # weak light: PV practically zero although the station sees light
+LOW_LIGHT_RATIO = 0.2
+LOW_LIGHT_MAX_W = 30.0
+DARK_SOLCAST_MIN_W = 150.0           # station and PV dark while Solcast expects light (snow on both)
+
+
+def is_low_output(actual, potential, solcast_p50=None):
+    """True if the PV power says nothing about the forecast: snow on the panels
+    (and possibly on the station), a fault. Such readings must not be learned.
+    Until 0.10.1 only potential >= 300 W was checked; in the snow of 26.11.-7.12.2026
+    the station mostly saw 30-170 W, so ~0 W readings were learned as "Solcast is
+    too high" (replay: day-ahead error in the week after 57 % instead of 47 %)."""
+    if actual is None or potential is None:
+        return False
+    if potential >= LOW_OUTPUT_MIN_POTENTIAL_W:
+        return actual < LOW_OUTPUT_RATIO * potential
+    if potential >= LOW_LIGHT_MIN_POTENTIAL_W:
+        return actual < max(LOW_LIGHT_RATIO * potential, LOW_LIGHT_MAX_W)
+    return solcast_p50 is not None and solcast_p50 >= DARK_SOLCAST_MIN_W and actual < LOW_LIGHT_MAX_W
+
+
 # --- Models ------------------------------------------------------------------
 def _clip_w(y):
     return min(max(y, 0.0), PLAUSIBLE_MAX_W)

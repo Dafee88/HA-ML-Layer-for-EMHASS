@@ -22,6 +22,7 @@ from pv_model import (
     blend_curve,
     daily_kwh,
     dayahead_features,
+    is_low_output,
     nowcast_factor,
     parse_solcast,
     set_location,
@@ -44,9 +45,7 @@ NOW_LOG_FACTOR_STEP = 0.1      # ... unless the forecast source changes or the n
 _now_log = {}
 # PV far below the station's potential although not curtailed: snow on the
 # panels, shading, a fault. Such readings are not learned (they would teach
-# "Solcast is too high" or a too low W per W/m2 factor).
-LOW_OUTPUT_MIN_POTENTIAL_W = 300.0
-LOW_OUTPUT_RATIO = 0.5
+# "Solcast is too high" or a too low W per W/m2 factor). Rule: pv_model.is_low_output
 LOW_OUTPUT_WARN_S = 3600
 SNOW_MAX_TEMP_C = 4.0          # an episode that starts at or below this can be snow -> station does not learn either
 
@@ -206,8 +205,8 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
     if station is not None and irradiance is not None and elev_now > 0:
         x_plant_now = plant_features(irradiance, ghi_now, elev_now, azi_now, now)
         potential_now = station.potential(x_plant_now)
-    low_output = (not curtailed and actual is not None and potential_now is not None
-                  and potential_now >= LOW_OUTPUT_MIN_POTENTIAL_W and actual < LOW_OUTPUT_RATIO * potential_now)
+    low_output = not curtailed and is_low_output(actual, potential_now,
+                                                 x_now["solcast_p50"] if x_now else None)
     snow_possible = False
     if low is not None:
         if low_output:
@@ -478,7 +477,8 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
                 accuracy.note_forecast(tomorrow, e["kwh"], e["solcast_kwh"], e["source"])
             if local_tomorrow is not None and calib > 0:
                 accuracy.note_local(tomorrow, local_tomorrow, local_tomorrow / calib)
-        accuracy.add(now, local_now.date(), actual, 2 * cfg.poll_interval + 60, curtailed, low_output)
+        accuracy.add(now, local_now.date(), actual, 2 * cfg.poll_interval + 60, curtailed, low_output,
+                     potential_w=potential_now)
         accuracy.save()
         accuracy.publish(ha)
 

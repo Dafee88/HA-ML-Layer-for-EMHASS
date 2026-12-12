@@ -71,9 +71,11 @@ through unchanged.
   (same for raw Solcast), mean absolute errors in kWh, `bias_ml_kwh` /
   `bias_solcast_kwh` (mean signed error, positive = forecast too high), the
   values of the last scored day (`yesterday_*`) and the daily `history`.
-  Days with less than 90 % readings are not scored, nor are days with at least
-  1 h of low output (snow on the panels, faults; listed in
-  `excluded_low_output_days`).
+  Days with less than 90 % readings are not scored, nor are snow/fault days:
+  measured energy below 30 % of the station's potential energy of the day
+  (attribute `potential_kwh` in `history`; for older days without it: below
+  20 % of the ML forecast, or at least 1 h low output and below 50 % of the
+  forecast). Listed in `excluded_low_output_days`.
 
 - `sensor.pv_local_forecast_curve` ("PV Forecast Curve (local station)", needs
   `pv_irradiance`) – the same 48 × 30 min curve from your weather station
@@ -81,8 +83,8 @@ through unchanged.
   `today_remaining_kwh`, `tomorrow_kwh`, `calibration` and `error_local_pct`.
   Its evening forecast for tomorrow is scored like ML and Solcast
   (`error_local_pct`, `bias_local_kwh` on `sensor.pv_ml_forecast_accuracy`).
-  The ratio actual / raw forecast of the last 14 scored days (from 5 days,
-  limited to 0.5-1.5, low-output days excluded) calibrates it (`local_calibration`). The calibrated
+  The median of the daily ratios actual / raw forecast of the last 14 scored
+  days (from 5 days, limited to 0.5-2.0) calibrates it (`local_calibration`). The calibrated
   station forecast is also what fills every slot without Solcast data in the
   ML curve - the fallback EMHASS gets without internet.
 - `sensor.pv_ml_local_weather` ("Local Weather Outlook (station)", needs
@@ -141,9 +143,13 @@ through unchanged.
   60 days at the first start. The forecast models keep using the raw value
   (they have learned its scale). State file `/data/irradiance_correction_v1.json`.
 
-**Low output (snow, shading, faults):** with a weather station, PV power below
-50 % of the station's potential (potential at least 300 W) while not curtailed
-is not learned by the forecast models (attribute `low_output`). If such an
+**Low output (snow, shading, faults):** with a weather station, PV power that
+says nothing about the forecast is not learned by the forecast models
+(attribute `low_output`): below 50 % of the station's potential when the
+potential is at least 300 W; practically zero (below 20 % of the potential and
+below 30 W) when the station sees 50-300 W; below 30 W while the station is
+dark (< 50 W) although Solcast expects at least 150 W (snow on panels and
+station). If such an
 episode starts at or below 4 °C outdoors (`thermal_outdoor_temp`, unknown counts
 as cold) it may be snow on the panels and the station model does not learn
 either; warm episodes are learned by the station's plant model (shading). After
@@ -210,16 +216,18 @@ Home Assistant's InfluxDB integration stores your Solcast sensor (including the
 day-ahead model once at start from up to 90 days of history plus its own slot
 records (`ml_layer_pv_slot`), in time order. Curtailed slots are skipped: where
 the curtailment indicator was on, and - with a weather station - where the
-actual power was below 60 % of the station's potential power. The model is
+actual power was below 60 % of the station's potential power. Low-output slots
+(see above; for the add-on's own slots with the station potential it stored in
+`ml_layer_pv`) are skipped too. The model is
 still only used once it beats raw Solcast. Result in the log (`History: ...`)
-and in `/data/dayahead_history_v1.json`; the previous model is kept as
+and in `/data/dayahead_history_v3.json`; the previous model is kept as
 `pv_dayahead_model_v4.pre_history.pkl`.
 
 Only history from the current plant/forecast setup is learned: a change of the
 Solcast rooftop sites (a site added or removed) is detected automatically, and
 `influxdb_history_start` (YYYY-MM-DD) lets you set the date of any other change
 (e.g. new panels, a changed site geometry or capacity at solcast.com). To run it
-again, delete `/data/dayahead_history_v2.json` or reinstall the add-on.
+again, delete `/data/dayahead_history_v3.json` or reinstall the add-on.
 
 ## 7. Building thermal model for EMHASS
 

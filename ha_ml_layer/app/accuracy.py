@@ -21,8 +21,12 @@ WINDOW_DAYS = 7
 MIN_COVERAGE = 0.9        # share of the day that must be covered by readings
 CALIB_DAYS = 14           # scored days used for the local model's calibration
 CALIB_MIN_DAYS = 5
-CALIB_CLIP = (0.5, 1.5)
-LOW_OUTPUT_MAX_H = 1.0    # days with more low output (snow on the panels, fault) are kept but not scored
+CALIB_CLIP = (0.5, 2.0)
+LOW_OUTPUT_MAX_H = 1.0    # fallback (days without potential energy): low output for at least this long ...
+EXCLUDE_VS_FORECAST = 0.5  # ... and actual below half the ML forecast -> not scored
+EXCLUDE_VS_POTENTIAL = 0.3  # actual below 30 % of the station's potential energy -> snow/fault day, not scored
+EXCLUDE_NEAR_ZERO = 0.2    # without potential: actual below 20 % of the forecast -> not scored
+MIN_DAY_KWH = 0.5
 
 
 class DailyAccuracy:
@@ -34,6 +38,8 @@ class DailyAccuracy:
         self.covered_s = 0.0
         self.curtailed_s = 0.0
         self.low_output_s = 0.0
+        self.potential_wh = 0.0
+        self.potential_s = 0.0
         self.last_ts = None
         self.history = []         # list of scored days (dicts), newest last
         if path.exists():
@@ -45,6 +51,8 @@ class DailyAccuracy:
                 self.covered_s = s.get("covered_s", 0.0)
                 self.curtailed_s = s.get("curtailed_s", 0.0)
                 self.low_output_s = s.get("low_output_s", 0.0)
+                self.potential_wh = s.get("potential_wh", 0.0)
+                self.potential_s = s.get("potential_s", 0.0)
                 self.history = s.get("history", [])
             except Exception:
                 log.exception("Could not load %s, starting fresh", path)
@@ -54,7 +62,8 @@ class DailyAccuracy:
         tmp.write_text(json.dumps({
             "forecasts": self.forecasts, "day": self.day, "energy_wh": self.energy_wh,
             "covered_s": self.covered_s, "curtailed_s": self.curtailed_s,
-            "low_output_s": self.low_output_s, "history": self.history}))
+            "low_output_s": self.low_output_s, "potential_wh": self.potential_wh,
+            "potential_s": self.potential_s, "history": self.history}))
         os.replace(tmp, self.path)
 
     def note_forecast(self, day, ml_kwh, solcast_kwh, source):
@@ -74,25 +83,40 @@ class DailyAccuracy:
             self.forecasts.setdefault(key, {}).update({
                 "local_kwh": round(local_kwh, 3), "local_raw_kwh": round(local_raw_kwh, 3)})
 
+    @staticmethod
+    def excluded(r):
+        """Snow on the panels / fault day: the measured energy says nothing about the
+        forecast. Decided on the day's energy, not on hours of low output: in the snow
+        of 26.11.-7.12.2026 the low-output hours missed dull snow days (26.11. 0 kWh
+        scored) and hit a good day (11.12. 1.2 h at low sun, ML error 3.8 % excluded)."""
+        a = r.get("actual_kwh") or 0.0
+        pot = r.get("potential_kwh")
+        if pot is not None and pot >= MIN_DAY_KWH:
+            return a < EXCLUDE_VS_POTENTIAL * pot
+        ref = r.get("ml_kwh") or r.get("solcast_kwh") or 0.0
+        if ref >= MIN_DAY_KWH and a < EXCLUDE_NEAR_ZERO * ref:
+            return True
+        return (r.get("low_output_h") or 0.0) >= LOW_OUTPUT_MAX_H and a < EXCLUDE_VS_FORECAST * ref
+
     def scored(self):
-        """Days that count for errors and calibration: low output (snow, fault) excluded -
-        the measured energy then says nothing about the forecast (seen 26.11.-7.12.2026:
-        error 500-1200 %, calibration pushed to its lower limit)."""
-        return [r for r in self.history if (r.get("low_output_h") or 0.0) < LOW_OUTPUT_MAX_H]
+        """Days that count for errors and calibration (snow/fault days excluded)."""
+        return [r for r in self.history if not self.excluded(r)]
 
     def local_calibration(self):
-        """Energy ratio actual / raw local forecast over the last scored days
-        (1.0 until CALIB_MIN_DAYS days are scored). Learned from the raw forecast,
-        so applying it does not feed back into itself."""
-        rows = [r for r in self.scored()[-CALIB_DAYS:] if r.get("local_raw_kwh")]
-        if len(rows) < CALIB_MIN_DAYS:
+        """Median of the daily ratios actual / raw local forecast over the last scored
+        days (1.0 until CALIB_MIN_DAYS days are scored). The median, not the energy
+        ratio: one fog day with a 7x too high raw forecast (25.11.2026: 14.3 vs 2.0 kWh)
+        dominated the sum for two weeks. Learned from the raw forecast, so applying it
+        does not feed back into itself."""
+        ratios = sorted(r["actual_kwh"] / r["local_raw_kwh"] for r in self.scored()[-CALIB_DAYS:]
+                        if (r.get("local_raw_kwh") or 0.0) >= MIN_DAY_KWH)
+        if len(ratios) < CALIB_MIN_DAYS:
             return 1.0
-        raw = sum(r["local_raw_kwh"] for r in rows)
-        if raw <= 0.5:
-            return 1.0
-        return min(max(sum(r["actual_kwh"] for r in rows) / raw, CALIB_CLIP[0]), CALIB_CLIP[1])
+        n = len(ratios)
+        med = ratios[n // 2] if n % 2 else (ratios[n // 2 - 1] + ratios[n // 2]) / 2.0
+        return round(min(max(med, CALIB_CLIP[0]), CALIB_CLIP[1]), 3)
 
-    def add(self, now, local_day, actual_w, max_gap_s, curtailed=False, low_output=False):
+    def add(self, now, local_day, actual_w, max_gap_s, curtailed=False, low_output=False, potential_w=None):
         """One cycle. Integrates the actual power; closes the previous day at midnight."""
         key = local_day.isoformat()
         if self.day != key:
@@ -100,6 +124,7 @@ class DailyAccuracy:
                 self._close()
             self.day, self.energy_wh, self.covered_s = key, 0.0, 0.0
             self.curtailed_s = self.low_output_s = 0.0
+            self.potential_wh = self.potential_s = 0.0
             self.last_ts = None
         if self.last_ts is not None and actual_w is not None:
             dt = (now - self.last_ts).total_seconds()
@@ -110,6 +135,9 @@ class DailyAccuracy:
                     self.curtailed_s += dt
                 if low_output:
                     self.low_output_s += dt
+                if potential_w is not None:
+                    self.potential_wh += potential_w * dt / 3600.0
+                    self.potential_s += dt
         self.last_ts = now if actual_w is not None else None
 
     def _close(self):
@@ -127,7 +155,9 @@ class DailyAccuracy:
                "local_raw_kwh": None if fc.get("local_raw_kwh") is None else round(fc["local_raw_kwh"], 2),
                "ml_source": fc.get("source"),
                "curtailed_h": round(self.curtailed_s / 3600.0, 1),
-               "low_output_h": round(self.low_output_s / 3600.0, 1)}
+               "low_output_h": round(self.low_output_s / 3600.0, 1),
+               # the station's potential energy (only if it was known for most of the daylight)
+               "potential_kwh": round(self.potential_wh / 1000.0, 2) if self.potential_s >= 4 * 3600 else None}
         rec["ml_error_kwh"] = None if rec["ml_kwh"] is None else round(rec["ml_kwh"] - actual, 2)
         rec["local_error_kwh"] = None if rec["local_kwh"] is None else round(rec["local_kwh"] - actual, 2)
         rec["solcast_error_kwh"] = None if rec["solcast_kwh"] is None else round(rec["solcast_kwh"] - actual, 2)
@@ -155,8 +185,7 @@ class DailyAccuracy:
         dominate it (unlike a mean of daily percentages)."""
         last = self.history[-1] if self.history else None
         win = self.scored()[-WINDOW_DAYS:]
-        excluded = [r["date"] for r in self.history[-KEEP_DAYS:]
-                    if (r.get("low_output_h") or 0.0) >= LOW_OUTPUT_MAX_H]
+        excluded = [r["date"] for r in self.history[-KEEP_DAYS:] if self.excluded(r)]
 
         def pairs(key):
             return [(r[key], r["actual_kwh"]) for r in win if r.get(key) is not None]
@@ -202,6 +231,6 @@ class DailyAccuracy:
             "history": win,
             "excluded_low_output_days": excluded[-WINDOW_DAYS:],
             "source": "ha-ml-layer / forecast noted at the snapshot hour vs measured PV energy, "
-                      "energy-weighted over the last %d scored days (days with >= %.0f h low output, e.g. snow "
-                      "on the panels, are not scored)" % (WINDOW_DAYS, LOW_OUTPUT_MAX_H),
+                      "energy-weighted over the last %d scored days (snow/fault days - actual below 30 %% of the "
+                      "station's potential energy - are not scored)" % WINDOW_DAYS,
         })

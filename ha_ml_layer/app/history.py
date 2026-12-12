@@ -16,7 +16,9 @@ live, so the model only replaces raw Solcast if it really is better.
 
 Curtailed slots are skipped (never learned as "weak sun"): slots where the
 curtailment indicator was on, and -- with a weather station -- slots where the
-actual power is far below the station's potential power.
+actual power is far below the station's potential power. Low-output slots
+(snow on the panels, faults; pv_model.is_low_output) are skipped as well, for
+the add-on's own slots with the station potential it recorded (ml_layer_pv).
 
 The old model file is kept as *.pre_history.pkl. A marker file makes sure
 this runs only once per model version.
@@ -38,13 +40,15 @@ from pv_model import (
     SLOT_MID,
     DayAheadModel,
     dayahead_features,
+    is_low_output,
     parse_solcast,
     solar_position,
 )
 
 log = logging.getLogger("history")
 
-MARKER_PATH = Path("/data/dayahead_history_v2.json")   # v2: only history after the last Solcast site change
+# v3 (0.10.2): rebuilt once more without the low-output (snow) slots of 26.11.-7.12.2026
+MARKER_PATH = Path("/data/dayahead_history_v3.json")
 BACKUP_PATH = DAYAHEAD_MODEL_PATH.with_suffix(".pre_history.pkl")
 MAX_DAYS = 90                  # older history is not used
 BUCKET = timedelta(minutes=5)
@@ -261,13 +265,29 @@ def _history_samples(influx, cfg, station, since, until, stats):
                         stats["curtailed"] += 1
                         log.debug("History: curtailed (station) %s actual %.0f W potential %.0f W", s0, y, pot)
                         continue
+                    if is_low_output(y, pot, row[1]):
+                        stats["low_output"] += 1
+                        continue
                 samples.append((s0, dayahead_features(m, row[1], row[2], row[3], g, e), y))
         day += timedelta(days=1)
     return samples
 
 
-def _own_samples(influx, cutoff):
+def _own_potential(influx, cutoff):
+    """Slot means of the station potential the add-on recorded every cycle."""
+    series = influx.query(f"SELECT mean(station_potential_w) FROM ml_layer_pv WHERE time >= "
+                          f"{int(cutoff.timestamp())}s GROUP BY time(30m) fill(none)")
+    out = {}
+    for s in series or []:
+        for t, v in s.get("values", []):
+            if v is not None:
+                out[int(t)] = float(v)
+    return out
+
+
+def _own_samples(influx, cutoff, stats=None):
     series = influx.query(f"SELECT * FROM ml_layer_pv_slot WHERE time >= {int(cutoff.timestamp())}s")
+    potential = _own_potential(influx, cutoff)
     out = []
     for s in series or []:
         cols = s["columns"]
@@ -278,6 +298,10 @@ def _own_samples(influx, cutoff):
             if any(r.get(k) is None for k in need) or r["elevation_deg"] < MIN_ELEVATION_LEARN:
                 continue
             s0 = datetime.fromtimestamp(int(r["time"]), timezone.utc)
+            if is_low_output(float(r["target_mean_w"]), potential.get(int(r["time"])), r["solcast_p50_w"]):
+                if stats is not None:
+                    stats["low_output"] += 1
+                continue
             day = {"secondary_day_kwh": r.get("secondary_day_kwh")} if r.get("secondary_day_kwh") is not None else None
             x = dayahead_features(s0 + SLOT_MID, r["solcast_p50_w"], r["solcast_p10_w"], r["solcast_p90_w"],
                                   r["clear_sky_ghi_w_m2"], r["elevation_deg"], day)
@@ -290,7 +314,7 @@ def learn_from_history(influx, cfg, station, current, now=None):
     if MARKER_PATH.exists():
         return current
     now = now or datetime.now(timezone.utc)
-    stats = {"no_forecast": 0, "no_actual": 0, "curtailed": 0, "reason": None}
+    stats = {"no_forecast": 0, "no_actual": 0, "curtailed": 0, "low_output": 0, "reason": None}
     cutoff, ok = _first_own_slot(influx)
     if not ok:
         log.warning("History: InfluxDB not readable, trying again at the next start")
@@ -306,14 +330,15 @@ def learn_from_history(influx, cfg, station, current, now=None):
     log.info("History: Solcast sites in history %s, last configuration change %s -> learning from %s",
              sites or "-", config_start.isoformat() if config_start else "-", since.isoformat())
     samples = _history_samples(influx, cfg, station, since, until, stats) if since < until else []
-    own = _own_samples(influx, max(cutoff, since)) if cutoff else []
+    own = _own_samples(influx, max(cutoff, since), stats) if cutoff else []
     if stats["reason"] == "InfluxDB query failed":
         log.warning("History: InfluxDB query failed, trying again at the next start")
         return current
     all_samples = sorted(samples + own, key=lambda s: s[0])
     result = {"date": now.isoformat(), "since": since.isoformat(), "history_slots": len(samples), "own_slots": len(own),
               "skipped_no_forecast": stats["no_forecast"], "skipped_no_actual": stats["no_actual"],
-              "skipped_curtailed": stats["curtailed"], "reason": stats["reason"]}
+              "skipped_curtailed": stats["curtailed"], "skipped_low_output": stats["low_output"],
+              "reason": stats["reason"]}
     if len(samples) + len(own) == 0:
         log.info("History: nothing to learn (%s) - live learning continues", stats["reason"] or "no usable slots")
         MARKER_PATH.write_text(json.dumps(result))
@@ -337,9 +362,9 @@ def learn_from_history(influx, cfg, station, current, now=None):
                    "active": fresh.active})
     MARKER_PATH.write_text(json.dumps(result))
     log.info("History: day-ahead model rebuilt from %d history slots + %d own slots (%s .. %s); "
-             "skipped %d without forecast, %d without actual, %d curtailed | rolling MAE %.1f W vs Solcast %.1f W, "
+             "skipped %d without forecast, %d without actual, %d curtailed, %d low output | rolling MAE %.1f W vs Solcast %.1f W, "
              "active=%s (old model kept as %s)",
              len(samples), len(own), all_samples[0][0].date(), all_samples[-1][0].date(),
-             stats["no_forecast"], stats["no_actual"], stats["curtailed"],
+             stats["no_forecast"], stats["no_actual"], stats["curtailed"], stats["low_output"],
              fresh.current_mae, fresh.baseline_mae, fresh.active, BACKUP_PATH.name)
     return fresh
