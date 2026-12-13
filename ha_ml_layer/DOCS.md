@@ -34,7 +34,7 @@ Install and set up these before starting the add-on.
 - **Reference station** (`pv_reference_irradiance`), e.g. GeoSphere Austria:
   <https://www.home-assistant.io/integrations/zamg/>. Since 0.10.3 its
   irradiance is the online basis of the potential PV power (see below); your
-  own station takes over when the reference is missing or older than 40 min.
+  own station takes over when the reference is missing or older than 60 min (measurement time, attribute `updated` if present).
 - **Curtailment sensor** – see section 5.
 
 ## 2. Configuration
@@ -165,7 +165,7 @@ azimuth (20°) x clearness (reference / clear-sky GHI), else the overall ratio.
 It learns from samples that are neither curtailed nor low output; with
 InfluxDB it learns the last 60 days at the first start
 (`/data/pv_reference_plant_v1.json`). If the reference is missing or its last
-update is older than 40 min, the own station model is used (offline,
+update is older than 60 min (measurement time, attribute `updated` if present), the own station model is used (offline,
 blackout). Your own station keeps learning in parallel for that case.
 Attributes at `sensor.pv_ml_corrected_forecast`: `potential_source`
 (reference / station / none), `potential_reference_w`, `potential_station_w`,

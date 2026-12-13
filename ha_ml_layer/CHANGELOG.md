@@ -9,7 +9,7 @@
   gelerntes Verhältnis W je W/m² je Zelle Sonnenhöhe (5°) x Azimut (20°) x
   Klarheit, sonst das Gesamtverhältnis; lernt nur nicht abgeregelte Werte
   ohne Minderertrag; beim ersten Start 60 Tage aus InfluxDB.
-- Eigene Station übernimmt, wenn die Referenz fehlt oder älter als 40 Min
+- Eigene Station übernimmt, wenn die Referenz fehlt oder ihr Messzeitpunkt (Attribut `updated`) älter als 60 Min
   ist (offline, Blackout), und lernt parallel weiter.
 - Replay 29.10.-13.12.2026 (10-Min-Mittel, walk-forward, ohne Abregelung
   und Schnee): Tagesenergie-Fehler des Potenzials 10,6 % (Referenz) statt

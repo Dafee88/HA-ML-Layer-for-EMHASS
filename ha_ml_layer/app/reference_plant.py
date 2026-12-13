@@ -43,7 +43,7 @@ CELL_MIN = 3
 MIN_LEARN_ELEVATION = 5.0
 MIN_LEARN_W_M2 = 20.0
 READY_SAMPLES = 30
-MAX_REFERENCE_AGE_S = 2400        # GeoSphere updates every 10 min and arrives ~10-20 min late
+MAX_REFERENCE_AGE_S = 3600        # GeoSphere: 10-min values, measurement time ("updated") ~10-25 min old in HA
 HISTORY_DAYS = 60
 
 CHECK_ALPHA = 0.1

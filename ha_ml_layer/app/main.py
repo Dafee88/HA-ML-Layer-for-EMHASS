@@ -136,11 +136,16 @@ def daily_energy(rows, now, slot0, tz, today, tomorrow, dayahead, day_ctx, stati
 
 
 def _age_s(state, now):
-    try:
-        t = datetime.fromisoformat(state["last_updated"])
-        return (now - t).total_seconds()
-    except (KeyError, TypeError, ValueError):
+    """Age of a value in s: the measurement time if the sensor has one (GeoSphere:
+    attribute `updated`, ~10-25 min before it reaches HA), else the last report."""
+    if not state:
         return None
+    for t in ((state.get("attributes") or {}).get("updated"), state.get("last_reported"), state.get("last_updated")):
+        try:
+            return (now - datetime.fromisoformat(t)).total_seconds()
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=None, station=None,
