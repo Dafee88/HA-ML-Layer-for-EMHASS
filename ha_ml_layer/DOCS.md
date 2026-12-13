@@ -31,8 +31,10 @@ Install and set up these before starting the add-on.
   Home Assistant itself should also store its history there.
 - **Air pressure and humidity of the weather station** (optional) – inputs of
   the local weather outlook (section 3), works without internet.
-- **Reference station** for the calibration check of your own sensor, e.g.
-  GeoSphere Austria: <https://www.home-assistant.io/integrations/zamg/>.
+- **Reference station** (`pv_reference_irradiance`), e.g. GeoSphere Austria:
+  <https://www.home-assistant.io/integrations/zamg/>. Since 0.10.3 its
+  irradiance is the online basis of the potential PV power (see below); your
+  own station takes over when the reference is missing or older than 40 min.
 - **Curtailment sensor** – see section 5.
 
 ## 2. Configuration
@@ -154,6 +156,31 @@ episode starts at or below 4 °C outdoors (`thermal_outdoor_temp`, unknown count
 as cold) it may be snow on the panels and the station model does not learn
 either; warm episodes are learned by the station's plant model (shading). After
 60 min a warning is logged.
+
+**Potential PV power – reference online, own station offline (0.10.3):** with
+`pv_reference_irradiance` the potential PV power (stand-in while curtailed,
+low-output check, day scoring) comes from a plant model on the reference
+irradiance: one learned ratio W per W/m² per cell sun elevation (5°) x sun
+azimuth (20°) x clearness (reference / clear-sky GHI), else the overall ratio.
+It learns from samples that are neither curtailed nor low output; with
+InfluxDB it learns the last 60 days at the first start
+(`/data/pv_reference_plant_v1.json`). If the reference is missing or its last
+update is older than 40 min, the own station model is used (offline,
+blackout). Your own station keeps learning in parallel for that case.
+Attributes at `sensor.pv_ml_corrected_forecast`: `potential_source`
+(reference / station / none), `potential_reference_w`, `potential_station_w`,
+`reference_age_s`, `reference_plant_w_per_w_m2`. Any potential is capped at
+1.1 x `pv_peak_power_kw` and at 35 W (own sensor) or 30 W (reference) per W/m²
+plus 50 W, so a few W/m² at dawn cannot produce hundreds of watts.
+
+**Own sensor reads far too low (snow, frost on the sensor):** the add-on learns
+the typical ratio own sensor / reference per sun elevation x azimuth. A sample
+below half of that ratio (sun >= 8°, reference >= 50 W/m²) is not learned by
+the station model, the typical cloudiness, the irradiance correction, the
+local weather outlook and the nowcast (attribute `own_sensor_low`; after 2 h
+`own_sensor_blocked`). State file `/data/own_sensor_check_v1.json`. The
+station model files were renamed to `*_v2` in 0.10.3, so it is rebuilt once
+from InfluxDB without such samples, curtailed or low-output samples.
 
 After a Home Assistant restart all sensors are written again within one minute.
 

@@ -34,8 +34,10 @@ from pv_model import _ResidualRegressor, _time_features
 
 log = logging.getLogger("ecowitt_model")
 
-PLANT_MODEL_PATH = Path("/data/pv_station_plant_model_v1.pkl")
-STATE_PATH = Path("/data/pv_station_state_v1.json")
+# v2 (0.10.3): rebuilt once from InfluxDB without own-sensor-low and low-output samples
+# (snow on the sensor 11.12.2026 had pushed the factor from ~6.7 to 8.5 W per W/m2)
+PLANT_MODEL_PATH = Path("/data/pv_station_plant_model_v2.pkl")
+STATE_PATH = Path("/data/pv_station_state_v2.json")
 
 PLANT_MIN_SAMPLES = 300        # 5-min samples (~3-4 sunny days) before the ML part may replace the factor
 PLANT_WINDOW = 600
@@ -79,6 +81,7 @@ class StationModel:
         self.csi_clim = {}         # "hour" -> [mean, n]
         self.ref_ratio = None      # station irradiance / reference irradiance
         self.n_ref = 0
+        self.fresh = not state_path.exists()
         if state_path.exists():
             try:
                 s = json.loads(state_path.read_text())

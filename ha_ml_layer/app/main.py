@@ -34,6 +34,8 @@ from accuracy import DailyAccuracy
 from local_weather import LocalWeatherModel, to_hpa
 from reference_prior import ReferencePrior
 from irradiance_correction import IrradianceCorrection
+from reference_plant import (CAP_OWN_W_PER_W_M2, MAX_REFERENCE_AGE_S, OwnSensorCheck, ReferencePlantModel,
+                             backfill as reference_backfill, cap_potential)
 
 ENTITY_TOMORROW_KWH = "sensor.pv_ml_forecast_tomorrow_kwh"
 ENTITY_TODAY_REMAINING_KWH = "sensor.pv_ml_forecast_today_remaining_kwh"
@@ -133,8 +135,16 @@ def daily_energy(rows, now, slot0, tz, today, tomorrow, dayahead, day_ctx, stati
     return out
 
 
+def _age_s(state, now):
+    try:
+        t = datetime.fromisoformat(state["last_updated"])
+        return (now - t).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=None, station=None,
-             accuracy=None, low=None, weather=None, irr_corr=None):
+             accuracy=None, low=None, weather=None, irr_corr=None, ref_plant=None, own_check=None):
     """One cycle (default 5 min).
 
     Primary: Solcast (+ optional second provider) corrected by the day-ahead
@@ -196,15 +206,37 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
         irradiance = None
     curtailed = bool(cfg.pv_curtailed) and (states.get(cfg.pv_curtailed) or {}).get("state") == "on"
     reference = _safe_float(states.get(cfg.pv_reference_irradiance)) if cfg.pv_reference_irradiance else None
+    if reference is not None and reference < 0:
+        reference = None
+    reference_age = _age_s(states.get(cfg.pv_reference_irradiance), now) if reference is not None else None
+    # online basis (0.10.3): the reference value while fresh; the own sensor otherwise (offline, blackout)
+    reference_fresh = reference is not None and reference_age is not None and reference_age <= MAX_REFERENCE_AGE_S
     outdoor = _safe_float(states.get(cfg.thermal_outdoor_temp)) if cfg.thermal_outdoor_temp else None
     if outdoor is None and cfg.thermal_outdoor_temp_fallback:
         outdoor = _safe_float(states.get(cfg.thermal_outdoor_temp_fallback))
 
-    # --- station: plant model, typical cloudiness, reference check ----------
+    # --- own sensor plausible? (snow/frost on the sensor: do not learn from it) ---
+    own_low = False
+    if own_check is not None and irradiance is not None:
+        own_low = own_check.update(now, irradiance, reference if reference_fresh else None, elev_now, azi_now)
+        own_check.save()
+    own_blocked = own_check.blocked(now) if own_check is not None else False
+
+    # --- potential PV power: reference plant model online, station model as fallback ---
     x_plant_now = potential_now = csi_now = None
+    potential_station = potential_reference = None
+    peak_w = cfg.pv_peak_power_kw * 1000.0 if cfg.pv_peak_power_kw else None
     if station is not None and irradiance is not None and elev_now > 0:
         x_plant_now = plant_features(irradiance, ghi_now, elev_now, azi_now, now)
-        potential_now = station.potential(x_plant_now)
+        potential_station = cap_potential(station.potential(x_plant_now), irradiance, peak_w, CAP_OWN_W_PER_W_M2)
+    if ref_plant is not None and reference_fresh:
+        potential_reference = ref_plant.potential(reference, ghi_now, elev_now, azi_now)
+    if potential_reference is not None:
+        potential_now, potential_source = potential_reference, "reference"
+    elif potential_station is not None and not own_low:
+        potential_now, potential_source = potential_station, "station"
+    else:
+        potential_now, potential_source = None, "none"
     low_output = not curtailed and is_low_output(actual, potential_now,
                                                  x_now["solcast_p50"] if x_now else None)
     snow_possible = False
@@ -222,7 +254,7 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
                             (now - low["since"]).total_seconds() // 60, actual, potential_now)
         else:
             low.clear()
-    if x_plant_now is not None:
+    if x_plant_now is not None and not own_low:
         if elev_now >= MIN_ELEVATION_LEARN:
             csi_now = csi(irradiance, ghi_now)
             station.update_csi(local_hour(now, cfg.timezone), csi_now)
@@ -230,14 +262,17 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
             # plant model; cold ones may be snow on the panels and are not
             if actual is not None and not curtailed and not snow_possible:
                 station.learn(x_plant_now, actual)
-        if reference is not None:
+        if reference_fresh:
             station.update_reference(irradiance, reference, elev_now)
     if station is not None:
         station.save()
+    if ref_plant is not None and reference_fresh and actual is not None and not curtailed and not low_output:
+        ref_plant.learn(reference, ghi_now, elev_now, azi_now, actual)
+        ref_plant.save()
 
     # --- own irradiance corrected against the reference (published only, models keep the raw value) ---
     if irr_corr is not None:
-        irr_corr.add(now, irradiance, reference, ghi_now, elev_now)
+        irr_corr.add(now, None if own_low else irradiance, reference if reference_fresh else None, ghi_now, elev_now)
         irr_corr.save()
         if irradiance is not None:
             ha.set_state(ENTITY_IRRADIANCE_CORRECTED, round(irr_corr.corrected(irradiance, ghi_now, elev_now), 1),
@@ -258,7 +293,7 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
             humidity = _safe_float(states.get(cfg.weather_humidity))
             if humidity is not None and not 0 <= humidity <= 100:
                 humidity = None
-        weather.add_irradiance(now, irradiance, ghi_now, elev_now)
+        weather.add_irradiance(now, None if own_low else irradiance, ghi_now, elev_now)
         weather.add_pressure(now, pressure_hpa)
         weather.add_temperature(now, outdoor)
         weather.add_reference(now, reference, ghi_now, elev_now)
@@ -272,7 +307,7 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
     # what the forecast models learn from: the actual power, or -- while the
     # inverter curtails -- the potential power seen by the station
     if curtailed:
-        target, target_source = potential_now, "station"
+        target, target_source = potential_now, potential_source
     elif low_output:
         target, target_source = None, "none (low output)"
     else:
@@ -281,7 +316,7 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
     # --- forecast models -------------------------------------------------------
     dayahead_now = dayahead.predict_or_solcast(x_now) if x_now is not None else None
     nowcast_now = x_nc = None
-    if dayahead_now is not None and irradiance is not None and elev_now > 0:
+    if dayahead_now is not None and irradiance is not None and elev_now > 0 and not own_low:
         x_nc = nowcast.features(now, dayahead_now, irradiance, ghi_now, elev_now)
         nowcast_now = nowcast.predict(x_nc, dayahead_now)
     if target is not None and x_nc is not None and elev_now >= MIN_ELEVATION_LEARN:
@@ -372,6 +407,13 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
             "low_output_since": low["since"].isoformat() if low and low.get("since") else None,
             "irradiance_w_m2": _r(irradiance),
             "station_potential_w": _r(potential_now),
+            "potential_source": potential_source,
+            "potential_station_w": _r(potential_station),
+            "potential_reference_w": _r(potential_reference),
+            "reference_age_s": None if reference_age is None else round(reference_age),
+            "own_sensor_low": own_low,
+            "own_sensor_blocked": own_blocked,
+            "reference_plant_w_per_w_m2": _r(ref_plant.ratio, 3) if ref_plant else None,
             "station_ready": station.ready if station else False,
             "station_w_per_w_m2": _r(station.ratio, 3) if station else None,
             "station_plant_active": station.plant.active if station else False,
@@ -432,7 +474,7 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
         _now_log.update(t=now, source=forecast_source, factor=factor)
     log.log(
         logging.INFO if changed else logging.DEBUG,
-        "now: source=%s solcast=%s dayahead=%s nowcast=%s factor=%.2f actual=%s station=%s%s | "
+        "now: source=%s solcast=%s dayahead=%s nowcast=%s factor=%.2f actual=%s potential=%s%s | "
         "MAE dayahead=%.1fW vs solcast=%.1fW (n=%d, active=%s) nowcast=%.1fW vs %.1fW (n=%d, active=%s) "
         "station n=%d ready=%s",
         forecast_source,
@@ -500,6 +542,10 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
         "irradiance_w_m2": _r(irradiance),
         "reference_irradiance_w_m2": _r(reference),
         "station_potential_w": _r(potential_now),
+        "potential_station_w": _r(potential_station),
+        "potential_reference_w": _r(potential_reference),
+        "potential_source": potential_source,
+        "own_sensor_low": own_low,
         "station_w_per_w_m2": _r(station.ratio, 4) if station else None,
         "irradiance_vs_reference": _r(station.ref_ratio, 4) if station else None,
         "irradiance_corrected_w_m2": _r(irr_corr.corrected(irradiance, ghi_now, elev_now))
@@ -608,6 +654,9 @@ def run():
                                 cfg.influx_snapshot_hour, use_temperature=bool(cfg.thermal_outdoor_temp),
                                 prior=prior) if station is not None else None
     irr_corr = IrradianceCorrection() if station is not None and cfg.pv_reference_irradiance else None
+    ref_plant = ReferencePlantModel(peak_w=cfg.pv_peak_power_kw * 1000.0 if cfg.pv_peak_power_kw else None) \
+        if cfg.pv_enabled and cfg.pv_reference_irradiance else None
+    own_check = OwnSensorCheck() if ref_plant is not None and station is not None else None
 
     influx = None
     if cfg.influx_enabled:
@@ -627,6 +676,13 @@ def run():
                                  reference_entity=cfg.pv_reference_irradiance)
             except Exception:
                 log.exception("Local weather history: rebuilding from InfluxDB failed, live learning continues")
+        if ref_plant is not None:
+            try:
+                reference_backfill(influx, ref_plant, own_check, cfg.pv_actual_power, cfg.pv_irradiance,
+                                   cfg.pv_reference_irradiance, cfg.pv_curtailed, station=station,
+                                   tz_name=cfg.timezone)
+            except Exception:
+                log.exception("Reference plant model: learning from InfluxDB failed, live learning continues")
         if irr_corr is not None:
             try:
                 irr_corr.backfill(influx, cfg.pv_irradiance, cfg.pv_reference_irradiance)
@@ -661,7 +717,7 @@ def run():
             if dayahead is not None:
                 try:
                     pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx, snapshot, station,
-                             accuracy, low, weather, irr_corr)
+                             accuracy, low, weather, irr_corr, ref_plant, own_check)
                 except Exception:
                     log.exception("Error in PV cycle, retrying next interval.")
         else:

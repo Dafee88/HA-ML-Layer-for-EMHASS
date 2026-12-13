@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.10.3 — 2026-12-13
+
+### Referenzstation als Online-Basis für das PV-Potenzial
+- Mit `pv_reference_irradiance` (z. B. GeoSphere Gumpoldskirchen) kommt das
+  Potenzial (Ersatzwert bei Abregelung, Minderertrag-Erkennung,
+  Tageswertung) aus einem Anlagenmodell auf der Referenzstrahlung: ein
+  gelerntes Verhältnis W je W/m² je Zelle Sonnenhöhe (5°) x Azimut (20°) x
+  Klarheit, sonst das Gesamtverhältnis; lernt nur nicht abgeregelte Werte
+  ohne Minderertrag; beim ersten Start 60 Tage aus InfluxDB.
+- Eigene Station übernimmt, wenn die Referenz fehlt oder älter als 40 Min
+  ist (offline, Blackout), und lernt parallel weiter.
+- Replay 29.10.-13.12.2026 (10-Min-Mittel, walk-forward, ohne Abregelung
+  und Schnee): Tagesenergie-Fehler des Potenzials 10,6 % (Referenz) statt
+  16,4 % (Station 0.10.2), Dezember je Slot 38 % statt 53 %, Sonnenhöhe
+  < 15° 40 % statt 42 %; Oktober (146 Slots) schlechter (29 % statt 18 %).
+
+### Eigener Sensor verdeckt: nicht lernen
+- Typisches Verhältnis eigener Sensor / Referenz je Sonnenhöhe x Azimut;
+  unter der Hälfte davon lernen Stationsmodell, typische Bewölkung,
+  Strahlungskorrektur, lokale Wetterprognose und Nowcast nicht
+  (`own_sensor_low`, nach 2 h `own_sensor_blocked`). Replay 19.10.-13.12.:
+  nur der Schneebeginn 26.11. erkannt, keine Fehlauslösung.
+
+### Plausibilitätsdeckel, Neuaufbau Stationsmodell
+- Potenzial höchstens 1,1 x Peak und 35 W (eigener Sensor) bzw. 30 W
+  (Referenz) je W/m² + 50 W (vorher z. B. 7 W/m² -> 864 W am 12.12.).
+- Stationsmodell-Dateien `*_v2`: einmaliger Neuaufbau aus InfluxDB ohne
+  verdeckten Sensor, Abregelung und Minderertrag (Faktor war durch Schnee
+  auf dem Sensor von ~6,7 auf 8,5 W je W/m² gestiegen).
+
 ## 0.10.2 — 2026-12-12
 
 ### Schnee nicht mehr lernen, Day-ahead-Modell einmal neu aufbauen
