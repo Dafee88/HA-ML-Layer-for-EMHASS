@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.0 — 2026-12-18
+
+### Intraday-Prognose Rest des Tages aus Open-Meteo (Schattenbetrieb)
+- Neue Option `pv_nwp_intraday` (Standard aus). Alle 30 Min wird die
+  Open-Meteo-Prognose (stündlich `shortwave_radiation` = Mittel der
+  vorigen Stunde, `cloud_cover_low`) für den Home-Standort von Home
+  Assistant geholt und die PV-Energie des restlichen Tages berechnet:
+  kt = Prognose-GHI / Clear-Sky-GHI des Resttags; Energie je Clear-Sky-W/m²
+  = monotone (isotonische) Funktion von kt x Faktor je Band tiefe Wolken
+  (< 30 %, 30-70 %, >= 70 %).
+- Lernen: einmalig 60 Tage aus InfluxDB (PV-Ist) + Open-Meteo-Archiv
+  (historical forecast), danach jeden Abend aus den eigenen Abrufen des
+  Tages; Tage mit >= 1 h Minderertrag und abgeregelte Abrufe werden nicht
+  gelernt. Das nichtlineare Modell gilt nur, solange sein
+  Leave-one-day-out-Fehler kleiner ist als der eines festen Verhältnisses.
+- Ausgabe nur als neuer Sensor `sensor.pv_nwp_intraday_remaining_kwh`
+  (Attribute `curve`, `fetched_at`, `age_s`, `kt_forecast`, `cloud_low_pct`,
+  `ml_remaining_kwh`, `error_nonlinear_pct`, `error_linear_pct`, ...) und
+  InfluxDB-Messung `ml_layer_nwp`. EMHASS-Kurve und alle anderen Sensoren
+  unverändert. Ohne erfolgreichen Abruf seit 2 h: Zustand `unavailable`
+  (nie ein alter Wert); ohne Internet läuft das Add-on wie bisher.
+- Grund: Backtest 21.10.-17.12.2026 (41 Tage, Rest des Tages ab 07 UTC,
+  energiegewichtet): ML 0,24 gesamt / 0,83 an dunklen Tagen, Open-Meteo +
+  tiefe Wolken nichtlinear kalibriert 0,19 / 0,36. Vorbehalt: das Archiv
+  setzt spätere Modellläufe zusammen - der Schattenbetrieb misst den echten
+  Vorteil.
+
 ## 0.10.3 — 2026-12-13
 
 ### Referenzstation als Online-Basis für das PV-Potenzial

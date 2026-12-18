@@ -94,6 +94,8 @@ class Config:
         self.weather_reference_history = str(opts.get("weather_reference_history") or "").strip()
         kwp = opts.get("pv_peak_power_kw")
         self.pv_peak_power_kw = float(kwp) if kwp not in (None, "") and float(kwp) > 0 else None
+        # 1.0.0: intraday PV forecast for the rest of today from Open-Meteo (shadow mode, needs internet)
+        self.pv_nwp_intraday = bool(opts.get("pv_nwp_intraday", False))
 
         # --- thermal sensors ---
         self.thermal_outdoor_temp = _entity(opts, "thermal_outdoor_temp", "sensor.outdoor_temperature", problems)

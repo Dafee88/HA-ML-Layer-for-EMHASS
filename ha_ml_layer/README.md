@@ -22,6 +22,7 @@ weather station, and fills in for the forecast APIs when they are offline.
 |---|---|---|
 | Weather station with a solar radiation sensor (W/m²), e.g. Ecowitt | real-time check, stand-in while the inverter curtails, offline fallback | [Ecowitt (core)](https://www.home-assistant.io/integrations/ecowitt/) or [Ecowitt Local (HACS)](https://github.com/alexlenk/ecowitt_local) |
 | Forecast.Solar | second forecast as extra model input | [Forecast.Solar](https://www.home-assistant.io/integrations/forecast_solar/) |
+| Internet access to Open-Meteo (free, no key) | option `pv_nwp_intraday`: intraday forecast for the rest of today (shadow mode) | [Open-Meteo](https://open-meteo.com/en/docs) |
 | InfluxDB 1.x add-on | stores forecasts and results for backtests | [InfluxDB add-on](https://github.com/hassio-addons/addon-influxdb) |
 | Reference irradiance station nearby | checks your sensor's calibration | e.g. [GeoSphere Austria](https://www.home-assistant.io/integrations/zamg/) |
 | Template sensor for curtailment | correct learning on days with a full battery / export limit | [Template](https://www.home-assistant.io/integrations/template/) |

@@ -34,6 +34,7 @@ from accuracy import DailyAccuracy
 from local_weather import LocalWeatherModel, to_hpa
 from reference_prior import ReferencePrior
 from irradiance_correction import IrradianceCorrection
+from intraday_nwp import IntradayNWP
 from reference_plant import (CAP_OWN_W_PER_W_M2, MAX_REFERENCE_AGE_S, OwnSensorCheck, ReferencePlantModel,
                              backfill as reference_backfill, cap_potential)
 
@@ -149,7 +150,7 @@ def _age_s(state, now):
 
 
 def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=None, station=None,
-             accuracy=None, low=None, weather=None, irr_corr=None, ref_plant=None, own_check=None):
+             accuracy=None, low=None, weather=None, irr_corr=None, ref_plant=None, own_check=None, nwp=None):
     """One cycle (default 5 min).
 
     Primary: Solcast (+ optional second provider) corrected by the day-ahead
@@ -516,6 +517,18 @@ def pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx=None, snapshot=No
     if weather is not None:
         weather.publish(ha, now, pressure_hpa)
 
+    # --- intraday forecast from Open-Meteo (1.0.0, shadow: published only, nothing uses it) ---
+    if nwp is not None:
+        try:
+            ml_rest = energy["today_remaining"]["kwh"]
+            pred = nwp.cycle(now, actual, elev_now, curtailed, low_output, cfg.poll_interval)
+            nwp.publish(ha, now, pred, ml_rest)
+            if influx is not None:
+                age = None if nwp.fetched_at is None else round((now - nwp.fetched_at).total_seconds())
+                influx.write([line("ml_layer_nwp", IntradayNWP.influx_fields(pred, ml_rest, age) or {}, ts=now)])
+        except Exception:
+            log.exception("Intraday NWP (shadow) failed - PV forecast continues unchanged")
+
     local_now = now.astimezone(tz)
     if accuracy is not None:
         if local_now.hour >= cfg.influx_snapshot_hour:
@@ -698,16 +711,31 @@ def run():
                 dayahead = learn_from_history(influx, cfg, station, dayahead)
             except Exception:
                 log.exception("History: learning from InfluxDB failed, live learning continues")
+    nwp = None
+    if cfg.pv_enabled and cfg.pv_nwp_intraday:
+        try:
+            home = ha.get_config()       # Open-Meteo at the Home Assistant home location
+            lat, lon = float(home["latitude"]), float(home["longitude"])
+        except Exception as exc:
+            log.warning("Intraday NWP: home location not readable (%s), using the add-on location", exc)
+            lat, lon = cfg.latitude, cfg.longitude
+        nwp = IntradayNWP(cfg.timezone, lat, lon, lambda ts: solar_position(ts)[0])
+        if influx is not None:
+            try:
+                nwp.backfill(influx, cfg.pv_actual_power, cfg.pv_curtailed, start=cfg.influx_history_start)
+            except Exception:
+                log.exception("Intraday NWP: learning from history failed, live learning continues")
     snapshot = {}
     accuracy = DailyAccuracy() if cfg.pv_enabled else None
     low = {}
 
     log.info("ha-ml-layer started. Poll interval: %ss | pv=%s thermal=%s influx=%s station=%s "
-             "second provider=%s curtailment=%s reference=%s local weather=%s | site %.3f/%.3f %s",
+             "second provider=%s curtailment=%s reference=%s local weather=%s intraday nwp=%s | site %.3f/%.3f %s",
              cfg.poll_interval, cfg.pv_enabled, cfg.thermal_enabled, cfg.influx_enabled,
              station is not None, bool(cfg.pv_secondary_today), bool(cfg.pv_curtailed),
              bool(cfg.pv_reference_irradiance),
-             "off" if weather is None else "+".join(weather.features), cfg.latitude, cfg.longitude, cfg.timezone)
+             "off" if weather is None else "+".join(weather.features), nwp is not None,
+             cfg.latitude, cfg.longitude, cfg.timezone)
 
     next_cycle = time.monotonic()
     while True:
@@ -722,7 +750,7 @@ def run():
             if dayahead is not None:
                 try:
                     pv_cycle(ha, cfg, dayahead, nowcast, slot_acc, log, influx, snapshot, station,
-                             accuracy, low, weather, irr_corr, ref_plant, own_check)
+                             accuracy, low, weather, irr_corr, ref_plant, own_check, nwp)
                 except Exception:
                     log.exception("Error in PV cycle, retrying next interval.")
         else:

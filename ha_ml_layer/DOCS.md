@@ -36,6 +36,10 @@ Install and set up these before starting the add-on.
   irradiance is the online basis of the potential PV power (see below); your
   own station takes over when the reference is missing or older than 60 min (measurement time, attribute `updated` if present).
 - **Curtailment sensor** – see section 5.
+- **Internet access to [Open-Meteo](https://open-meteo.com/en/docs)** (free, no key; non-commercial use) – only
+  for the optional intraday forecast `pv_nwp_intraday` (section 3). Uses the forecast API and, once at start,
+  the [historical forecast API](https://open-meteo.com/en/docs/historical-forecast-api) plus your PV history in
+  InfluxDB.
 
 ## 2. Configuration
 
@@ -63,6 +67,19 @@ through unchanged.
   `source`: `ml` (model active), `solcast` (raw Solcast), `station` (no Solcast
   data – weather-station estimate from typical cloudiness only, use with care),
   `none` (state `unknown`). `solcast_kwh` for comparison.
+- `sensor.pv_nwp_intraday_remaining_kwh` (option `pv_nwp_intraday`, default off, **shadow mode**: nothing in
+  the add-on or in EMHASS uses it) – PV energy of the rest of today from a fresh Open-Meteo run (hourly
+  `shortwave_radiation` = preceding-hour mean GHI and `cloud_cover_low`, fetched every 30 min for the Home
+  Assistant home location). kt = forecast GHI / clear-sky GHI over the rest of the day; the energy per clear-sky
+  W/m² is a monotone (isotonic) function of kt times a factor per low-cloud band (< 30 %, 30-70 %, ≥ 70 %),
+  fitted on "rest of the day from 07..13 UTC" samples of your own PV (once from 60 days of InfluxDB history +
+  the Open-Meteo archive, then every evening from the day's fetches; days with ≥ 1 h low output and curtailed
+  snapshots are skipped). The non-linear model is used only while its leave-one-day-out error beats a single
+  ratio (attributes `error_nonlinear_pct`, `error_linear_pct`, `model`). Attributes: `curve` (30-min slots of
+  the rest of today, W, shaped like the forecast GHI), `fetched_at`, `age_s`, `kt_forecast`, `cloud_low_pct`,
+  `ml_remaining_kwh` (the add-on's own value for comparison), `samples`, `days`, `fetch_error`. Without a
+  successful fetch for 2 h the state is `unavailable` – never an old value. Stored in
+  `/data/nwp_intraday_v1.json`; with InfluxDB also written as `ml_layer_nwp` for a later comparison.
 - `sensor.building_thermal_emhass` – `cooling_constant`, `heating_rate` and
   `thermal_inertia` in EMHASS units, attribute `valid` (see section 7).
 - `sensor.pv_ml_forecast_accuracy` ("PV Forecast Error (ML vs actual)") – daily
@@ -231,7 +248,7 @@ power instead.
 Enable `influxdb_enabled` and enter host (InfluxDB add-on: `a0d7b954-influxdb`),
 database, user and password. Measurements: `ml_layer_pv` (every cycle),
 `ml_layer_pv_slot` (per 30-min slot), `ml_layer_dayahead` (evening snapshot of
-tomorrow's forecast). HTTP 401 in the log means the login is wrong.
+tomorrow's forecast), `ml_layer_nwp` (every cycle with `pv_nwp_intraday`: shadow intraday forecast). HTTP 401 in the log means the login is wrong.
 
 At start the add-on logs, read-only, which history of your configured sensors
 exists in InfluxDB (`InfluxDB history: ...` lines: measurement, first/last

@@ -62,6 +62,12 @@ configuration:
   pv_peak_power_kw:
     name: PV peak power (kWp)
     description: Optional. Used to report the error as nMAE in percent of the peak power.
+  pv_nwp_intraday:
+    name: Intraday forecast from Open-Meteo (shadow)
+    description: >-
+      Optional, default off. Every 30 min fetch the Open-Meteo forecast (GHI + low cloud cover, home location of
+      Home Assistant, needs internet) and publish the PV energy of the rest of today as
+      sensor.pv_nwp_intraday_remaining_kwh, calibrated on your own PV history. Shadow mode: nothing else uses it.
   thermal_outdoor_temp:
     name: Outdoor temperature
     description: Outdoor temperature sensor (°C) for the thermal model.

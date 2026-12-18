@@ -33,6 +33,7 @@ Enthalten sind zwei Modelle:
 |---|---|---|
 | Wetterstation mit Strahlungssensor (W/m²), z. B. Ecowitt | Echtzeit-Abgleich, Ersatz-Istwert bei Abregelung, Offline-Fallback | [Ecowitt (Core)](https://www.home-assistant.io/integrations/ecowitt/) oder [Ecowitt Local (HACS)](https://github.com/alexlenk/ecowitt_local) |
 | Forecast.Solar | zweite Prognose als Modell-Eingang | [Forecast.Solar](https://www.home-assistant.io/integrations/forecast_solar/) |
+| Internet zu Open-Meteo (kostenlos, ohne Schlüssel) | Option `pv_nwp_intraday`: Intraday-Prognose Rest des Tages im Schattenbetrieb | [Open-Meteo](https://open-meteo.com/en/docs) |
 | InfluxDB-1.x-Add-on | speichert Prognosen und Ergebnisse für Backtests | [InfluxDB-Add-on](https://github.com/hassio-addons/addon-influxdb) |
 | Referenz-Station in der Nähe | prüft die Kalibrierung des eigenen Sensors | z. B. [GeoSphere Austria](https://www.home-assistant.io/integrations/zamg/) |
 | Template-Sensor für Abregelung | richtiges Lernen bei vollem Akku / Einspeiselimit | [Template](https://www.home-assistant.io/integrations/template/) |
